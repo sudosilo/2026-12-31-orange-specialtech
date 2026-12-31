@@ -175,12 +175,12 @@ function renderCode(note) {
   c.querySelector('#go').onclick = async () => {
     const r = await claim(c.querySelector('#code').value);
     if (r === 'person' || r === 'admin') start();
-    else flash(c, r === 'already' ? 'This account already has a page.' : 'That code did not work.', true);
+    else flash(c, r === 'already' ? 'This account already has a page.' : String(r).startsWith('error') ? 'The code could not be checked, ' + r : 'That code did not work.', true);
   };
 }
 async function claim(code) {
   const { data, error } = await sb.rpc('st_claim_code', { code: String(code || '').trim() });
-  if (error) return 'bad';
+  if (error) return 'error: ' + error.message;
   return data;
 }
 
