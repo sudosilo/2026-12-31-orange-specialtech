@@ -333,6 +333,24 @@ async function adminPerson(pid) {
   if (!p) return app.append(el('<p class="muted">Not found.</p>'));
   const notes = notesRes.data || { notes: '', important_dates: '', last_connected: null, golden_six: false };
 
+  const [briefBits, briefCbs, briefIn] = await Promise.all([
+    sb.from('st_bits').select('id, title').eq('person_id', pid),
+    sb.from('st_callbacks').select('*').eq('person_id', pid).order('happened_on', { ascending: false }).order('created_at', { ascending: false }).limit(1),
+    sb.from('st_intake').select('narration, created_at').eq('person_id', pid).neq('narration', '').order('created_at', { ascending: false }).limit(1)
+  ]);
+  const lastCb = (briefCbs.data || [])[0], lastIn = (briefIn.data || [])[0];
+  const lastBit = lastCb && lastCb.bit_id ? (briefBits.data || []).find(b => b.id === lastCb.bit_id) : null;
+  const ds = daysSince(notes.last_connected);
+  const brief = el(`<div class="card" style="border-left:4px solid var(--accent)"><h2>Before you see ${esc(p.display_name)}</h2>
+    <div class="muted">${ds == null ? 'No connection logged yet' : ds === 0 ? 'Connected today' : 'Last connected ' + ds + ' days ago'}</div>
+    ${notes.important_dates ? `<div class="note">Dates: ${esc(notes.important_dates)}</div>` : ''}
+    ${notes.notes ? `<div class="note">${esc(notes.notes.slice(0, 400))}</div>` : ''}
+    ${lastCb ? `<div class="note">Last callback${lastBit ? ' in ' + esc(lastBit.title) : ''}: ${esc(lastCb.moment)}</div>` : ''}
+    ${lastCb && lastCb.next_callback ? `<div>Ready to use: ${esc(lastCb.next_callback)}</div>` : ''}
+    ${lastIn ? `<div class="muted note">Latest note: ${esc(lastIn.narration.slice(0, 300))}</div>` : ''}
+  </div>`);
+  app.append(brief);
+
   const info = el(`<div class="card"><h2>${esc(p.display_name)}</h2>
     <div class="row"><input id="nm" class="grow" value="${esc(p.display_name)}"><input id="cl" type="color" value="${safeColor(p.color)}" style="width:70px"></div>
     <textarea id="wl" placeholder="Welcome line on their page">${esc(p.welcome)}</textarea>
