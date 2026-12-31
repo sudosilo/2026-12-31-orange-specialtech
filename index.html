@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Special Technology</title>
+<title>Mohave Technology Group Member Portal</title>
 <!-- ORANGE PHONE EDIT: first version of the Special Technology people platform -->
+<!-- ORANGE PHONE EDIT: top renamed to Mohave Technology Group Member Portal -->
 <style>
   :root { --accent: #2b6cb0; --bg: #f7fafc; --card: #ffffff; --line: #d9e2ec; --text: #1f2933; --muted: #616e7c; }
   /* ORANGE PHONE EDIT: owner side in plain black and white for low power mode */
@@ -61,7 +62,7 @@
 <body>
 <header>
   <div>
-    <h1 id="title">Special Technology</h1>
+    <h1 id="title">Mohave Technology Group Member Portal</h1>
     <div class="muted" id="subtitle">Your private page</div>
   </div>
   <div id="headbtns"></div>
@@ -136,7 +137,7 @@ function addSignOut() {
 /* Sign in */
 function renderLogin() {
   document.body.style.removeProperty('--accent');
-  setHeader('Special Technology', 'Sign in to your private page', false);
+  setHeader('Mohave Technology Group Member Portal', 'Sign in to your private page', false);
   const hasInvite = !!localStorage.getItem('st_invite');
   app.innerHTML = '';
   const c = el(`<div class="card">
@@ -168,7 +169,7 @@ function renderLogin() {
 
 /* Code entry for a signed in account with no page yet */
 function renderCode(note) {
-  setHeader('Special Technology', 'Link your page', false);
+  setHeader('Mohave Technology Group Member Portal', 'Link your page', false);
   addSignOut();
   app.innerHTML = '';
   const c = el(`<div class="card">
@@ -258,7 +259,7 @@ function personView(container, data, opts) {
 async function renderPerson(pid) {
   const data = await loadPersonData(pid);
   if (!data.person) return renderCode('Your page could not be found.');
-  setHeader(data.person.display_name, 'Your private page', false);
+  setHeader(data.person.display_name, 'Mohave Technology Group Member Portal', false);
   document.body.style.setProperty('--accent', safeColor(data.person.color));
   addSignOut();
   app.innerHTML = '';
@@ -269,7 +270,7 @@ async function renderPerson(pid) {
 let adminTab = 'people';
 async function renderAdmin() {
   document.body.style.removeProperty('--accent');
-  setHeader('Special Technology', 'Owner view', true);
+  setHeader('Mohave Technology Group Member Portal', 'Owner view', true);
   addSignOut();
   app.innerHTML = '';
   const tabs = el(`<div class="tabs"></div>`);
@@ -326,7 +327,7 @@ async function adminPeople(body) {
 }
 
 async function adminPerson(pid) {
-  setHeader('Special Technology', 'Owner view', true);
+  setHeader('Mohave Technology Group Member Portal', 'Owner view', true);
   addSignOut();
   app.innerHTML = '';
   const back = el('<button class="ghost">Back to people</button>');
