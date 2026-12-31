@@ -536,6 +536,58 @@ async function adminPerson(pid) {
   };
   app.append(vb);
 
+  const [bitsRes, cbsRes] = await Promise.all([
+    sb.from('st_bits').select('*').eq('person_id', pid).order('created_at'),
+    sb.from('st_callbacks').select('*').eq('person_id', pid).order('happened_on').order('created_at')
+  ]);
+  const bits = bitsRes.data || [], cbs = cbsRes.data || [];
+  const kb = el(`<div class="card"><h2>Callbacks and running bits</h2>
+    <p class="muted">Only you can see this. A callback is a moment to bring back next time. A running bit is a chain of callbacks.</p>
+    <label>The moment<textarea id="mo" placeholder="What happened or what was said"></textarea></label>
+    <div class="row"><label class="grow">Date<input id="dd" type="date" value="${today()}"></label><label class="grow">Place<input id="pl" placeholder="Where"></label></div>
+    <label>Technique<input id="tq" list="tqs" placeholder="Pattern interrupt, callback, or your own word"></label>
+    <datalist id="tqs"><option value="Pattern interrupt"><option value="Callback"><option value="Running bit"></datalist>
+    <label>Next callback to try<input id="nx" placeholder="What to bring back next time"></label>
+    <label>Part of a running bit<select id="bt"><option value="">On its own</option><option value="new">Start a new running bit</option></select></label>
+    <input id="bn" class="hidden" placeholder="Name for the new running bit">
+    <button id="ka">Save callback</button>
+    <div id="tl"></div></div>`);
+  const bt = kb.querySelector('#bt');
+  for (const b of bits) { const o = document.createElement('option'); o.value = b.id; o.textContent = b.title; bt.insertBefore(o, bt.lastElementChild); }
+  bt.onchange = () => kb.querySelector('#bn').classList.toggle('hidden', bt.value !== 'new');
+  kb.querySelector('#ka').onclick = async () => {
+    const moment = kb.querySelector('#mo').value.trim();
+    if (!moment) return flash(kb, 'Write the moment first.', true);
+    let bit_id = bt.value || null;
+    if (bit_id === 'new') {
+      const title = kb.querySelector('#bn').value.trim();
+      if (!title) return flash(kb, 'Name the new running bit.', true);
+      const { data, error } = await sb.from('st_bits').insert({ person_id: pid, title }).select().single();
+      if (error) return flash(kb, error.message, true);
+      bit_id = data.id;
+    }
+    const { error } = await sb.from('st_callbacks').insert({ person_id: pid, bit_id, moment, happened_on: kb.querySelector('#dd').value || today(), place: kb.querySelector('#pl').value.trim(), technique: kb.querySelector('#tq').value.trim(), next_callback: kb.querySelector('#nx').value.trim() });
+    if (error) return flash(kb, error.message, true);
+    adminPerson(pid);
+  };
+  const tl = kb.querySelector('#tl');
+  const cbRow = (c) => {
+    const r = el(`<div class="item"><div class="grow"><div class="muted">${esc(c.happened_on)}${c.place ? ', ' + esc(c.place) : ''}${c.technique ? ' <span class="pill">' + esc(c.technique) + '</span>' : ''}</div>
+      <div class="note">${esc(c.moment)}</div>${c.next_callback ? `<div class="muted note">Next: ${esc(c.next_callback)}</div>` : ''}</div><button class="danger">Delete</button></div>`);
+    r.querySelector('button').onclick = async () => { if (!confirm('Delete this callback?')) return; await sb.from('st_callbacks').delete().eq('id', c.id); adminPerson(pid); };
+    return r;
+  };
+  for (const b of bits) {
+    const chain = cbs.filter(c => c.bit_id === b.id);
+    const box = el(`<div class="card" style="border-left:4px solid var(--accent)"><h3>${esc(b.title)}</h3><div class="muted">${chain.length} callbacks in this running bit</div><div class="ch"></div><button class="danger rb">Delete running bit</button></div>`);
+    for (const c of chain) box.querySelector('.ch').append(cbRow(c));
+    box.querySelector('.rb').onclick = async () => { if (!confirm('Delete this running bit? Its callbacks stay as single callbacks.')) return; await sb.from('st_bits').delete().eq('id', b.id); adminPerson(pid); };
+    tl.append(box);
+  }
+  const loose = cbs.filter(c => !c.bit_id);
+  if (loose.length) { const box = el(`<div class="card"><h3>Single callbacks</h3><div class="ch"></div></div>`); for (const c of loose) box.querySelector('.ch').append(cbRow(c)); tl.append(box); }
+  app.append(kb);
+
   const [linksRes, allRes] = await Promise.all([
     sb.from('st_links').select('*').or(`person_a.eq.${pid},person_b.eq.${pid}`),
     sb.from('st_people').select('id, display_name').order('display_name')
@@ -706,25 +758,30 @@ async function adminSix(body) {
 }
 
 /* Map: a link graph of people, tools and connections, from data entered here only */
-let mapShowTools = true, mapShowCars = true;
+let mapShowTools = true, mapShowCars = true, mapShowBits = true;
 async function adminMap(body) {
-  const [people, t, a, l, vv] = await Promise.all([
+  const [people, t, a, l, vv, bb, cc] = await Promise.all([
     fetchPeople(),
     sb.from('st_tools').select('id, name, kind'),
     sb.from('st_assignments').select('tool_id, person_id'),
     sb.from('st_links').select('*'),
-    sb.from('st_vehicles').select('*')
+    sb.from('st_vehicles').select('*'),
+    sb.from('st_bits').select('*'),
+    sb.from('st_callbacks').select('bit_id, happened_on, moment, next_callback').order('happened_on')
   ]);
+  const bitsAll = bb.data || [], cbsAll = cc.data || [];
   const tools = t.data || [], assigns = a.data || [], links = l.data || [], vehicles = vv.data || [];
   const box = el(`<div class="card"><h2>Map</h2>
-    <p class="muted">Circles are people, squares are tools from the shelf, diamonds are vehicles. Lines show who has which tool and who knows who. Tap anything to see more.</p>
+    <p class="muted">Circles are people, squares are tools from the shelf, diamonds are vehicles, triangles are running bits. Lines show who has which tool and who knows who. Tap anything to see more.</p>
     <div class="row"><label><input type="checkbox" id="st" ${mapShowTools ? 'checked' : ''}>Show tools</label>
     <label><input type="checkbox" id="sv" ${mapShowCars ? 'checked' : ''}>Show vehicles</label>
+    <label><input type="checkbox" id="sb" ${mapShowBits ? 'checked' : ''}>Show running bits</label>
     <button class="ghost" id="zi">Zoom in</button><button class="ghost" id="zo">Zoom out</button><button class="ghost" id="zr">Fit</button></div>
     <div id="gwrap" style="border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;touch-action:none"></div>
     <div id="info"></div></div>`);
   body.append(box);
   box.querySelector('#st').onchange = (e) => { mapShowTools = e.target.checked; renderAdmin(); };
+  box.querySelector('#sb').onchange = (e) => { mapShowBits = e.target.checked; renderAdmin(); };
   box.querySelector('#sv').onchange = (e) => { mapShowCars = e.target.checked; renderAdmin(); };
   if (!people.length) { box.querySelector('#gwrap').append(el('<p class="muted" style="padding:10px">Add people first.</p>')); return; }
 
@@ -740,6 +797,13 @@ async function adminMap(body) {
     if (!byId[key]) { const n = { id: key, type: 'vehicle', label: [v.make, v.model].filter(Boolean).join(' '), color: '#3182ce', data: { owners: [] } }; nodes.push(n); byId[key] = n; }
     byId[key].data.owners.push(v);
     edges.push({ a: byId[v.person_id], b: byId[key], kind: 'vehicle', label: v.color });
+  }
+  if (mapShowBits) for (const b of bitsAll) {
+    if (!byId[b.person_id]) continue;
+    const chain = cbsAll.filter(c => c.bit_id === b.id);
+    const n = { id: 'b' + b.id, type: 'bit', label: b.title, color: '#805ad5', data: { bit: b, chain } };
+    nodes.push(n); byId[n.id] = n;
+    edges.push({ a: byId[b.person_id], b: n, kind: 'bit', label: chain.length ? String(chain.length) : '' });
   }
   for (const L of links) if (byId[L.person_a] && byId[L.person_b]) edges.push({ a: byId[L.person_a], b: byId[L.person_b], kind: 'link', label: L.label });
 
@@ -773,7 +837,7 @@ async function adminMap(body) {
   setVB();
   const mk = (tag, attrs) => { const x = document.createElementNS(NS, tag); for (const k in attrs) x.setAttribute(k, attrs[k]); return x; };
   for (const e of edges) {
-    svg.append(mk('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: e.kind === 'link' ? '#b7791f' : e.kind === 'vehicle' ? '#90cdf4' : '#cbd5e0', 'stroke-width': e.kind === 'link' ? 3 : 2 }));
+    svg.append(mk('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: e.kind === 'link' ? '#b7791f' : e.kind === 'vehicle' ? '#90cdf4' : e.kind === 'bit' ? '#d6bcfa' : '#cbd5e0', 'stroke-width': e.kind === 'link' ? 3 : 2 }));
     if ((e.kind === 'link' || e.kind === 'vehicle') && e.label) { const tx = mk('text', { x: (e.a.x + e.b.x) / 2, y: (e.a.y + e.b.y) / 2 - 4, 'text-anchor': 'middle', 'font-size': 11, fill: '#975a16' }); tx.textContent = e.label; svg.append(tx); }
   }
   const info = box.querySelector('#info');
@@ -782,6 +846,8 @@ async function adminMap(body) {
     if (n.type === 'person') {
       const g6 = n.data.notes && n.data.notes.golden_six;
       g.append(mk('circle', { r: 20, fill: n.color, stroke: g6 ? '#d69e2e' : '#fff', 'stroke-width': g6 ? 5 : 2 }));
+    } else if (n.type === 'bit') {
+      g.append(mk('polygon', { points: '0,-16 15,12 -15,12', fill: '#faf5ff', stroke: n.color, 'stroke-width': 2 }));
     } else if (n.type === 'vehicle') {
       g.append(mk('polygon', { points: '0,-16 16,0 0,16 -16,0', fill: '#ebf8ff', stroke: n.color, 'stroke-width': 2 }));
     } else {
@@ -809,6 +875,13 @@ async function adminMap(body) {
         <div class="muted">Knows: ${esc(nb.filter(x => x.other.type === 'person').map(x => x.other.label + (x.e.label ? ' (' + x.e.label + ')' : '')).join(', ') || 'no one linked')}</div>
         <button>Open ${esc(n.label)}</button></div>`);
       c.querySelector('button').onclick = () => adminPerson(n.id);
+      info.append(c);
+    } else if (n.type === 'bit') {
+      const c = el(`<div class="card"><h3>${esc(n.label)}</h3><div class="muted">Running bit with ${esc((byId[n.data.bit.person_id] || {}).label || '')}</div>
+        ${n.data.chain.map(x => `<div class="note"><span class="muted">${esc(x.happened_on)}</span> ${esc(x.moment)}</div>`).join('')}
+        ${n.data.chain.length && n.data.chain[n.data.chain.length - 1].next_callback ? `<div class="muted note">Next: ${esc(n.data.chain[n.data.chain.length - 1].next_callback)}</div>` : ''}
+        <button>Open ${esc((byId[n.data.bit.person_id] || {}).label || '')}</button></div>`);
+      c.querySelector('button').onclick = () => adminPerson(n.data.bit.person_id);
       info.append(c);
     } else if (n.type === 'vehicle') {
       const c = el(`<div class="card"><h3>${esc(n.label)}</h3>
