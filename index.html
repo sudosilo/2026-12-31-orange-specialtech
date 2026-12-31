@@ -144,6 +144,7 @@ function renderLogin() {
   app.append(c);
   const em = c.querySelector('#em'), pw = c.querySelector('#pw');
   c.querySelector('#bin').onclick = async () => {
+    if (!em.value.trim() || !pw.value) return flash(c, 'Enter your email and password.', true);
     const { error } = await sb.auth.signInWithPassword({ email: em.value.trim(), password: pw.value });
     if (error) return flash(c, error.message, true);
     start();
@@ -839,6 +840,9 @@ async function adminMap(body) {
 }
 
 /* Start */
+function showProblem(text) { flash(app, 'Something went wrong: ' + text, true); }
+window.addEventListener('error', e => showProblem(e.message || 'unknown'));
+window.addEventListener('unhandledrejection', e => showProblem((e.reason && e.reason.message) || String(e.reason)));
 async function start() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return renderLogin();
