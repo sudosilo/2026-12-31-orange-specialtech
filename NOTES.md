@@ -27,4 +27,8 @@ insert into st_bits (person_id, title) select id, 'Odd order numbers' from st_pe
 update st_person_notes set notes = notes || E'\nLikes early shifts', updated_at = now()
 where person_id = (select id from st_people where display_name ilike 'sample person');
 
+st_places: businesses or spots where interactions happen. Columns name, address, lat, lon, in_field_twin. Link a callback or intake entry to it with place_id. Pin to the place only, never to where a person lives or is.
+
+Field Twin bridge: the owner page copies a place into field_twin_places with kind place and source specialtech, using the same id, so Field Twin lists it under Go for the same signed in account. Only place name, address and location go across, never people or notes.
+
 Tables to leave alone: st_admins, st_admin_claim, st_people.invite_code and st_people.user_id.
