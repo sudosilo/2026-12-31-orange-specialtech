@@ -68,6 +68,8 @@ const SB_URL = 'https://zasyjjoypkpvyqdueums.supabase.co';
 const SB_KEY = 'sb_publishable_iFsIWHo1XN6bO6S5z5vJEg_k6IRq94z';
 const sb = createClient(SB_URL, SB_KEY);
 const BASE = location.origin + location.pathname;
+// Photo reading runs in the st-read-photo server function. It stays off until the ANTHROPIC_API_KEY secret is set there.
+const ST_VISION_FN = 'st-read-photo';
 const app = document.getElementById('app');
 const headbtns = document.getElementById('headbtns');
 
@@ -402,6 +404,137 @@ async function adminPerson(pid) {
   };
   app.append(tb);
 
+  const [inRes, vRes] = await Promise.all([
+    sb.from('st_intake').select('*').eq('person_id', pid).order('created_at', { ascending: false }),
+    sb.from('st_vehicles').select('*').eq('person_id', pid).order('created_at')
+  ]);
+  const ib = el(`<div class="card"><h2>Add a photo or voice note</h2>
+    <p class="muted">Only you can see this. Each entry is saved with the date and time.</p>
+    <label>Photo<input id="ph" type="file" accept="image/*" capture="environment"></label>
+    <div class="row"><button id="rec" class="ghost">Record voice note</button><span id="rs" class="muted"></span></div>
+    <label>What is going on in this moment<textarea id="nr" placeholder="Say or type the story behind the photo"></textarea></label>
+    <button id="sv">Save entry</button></div>`);
+  let audioBlob = null, recorder = null, chunks = [];
+  ib.querySelector('#rec').onclick = async () => {
+    const b = ib.querySelector('#rec'), rs = ib.querySelector('#rs');
+    if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const type = ['audio/webm', 'audio/ogg', 'audio/mp4'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+      recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+      chunks = [];
+      recorder.ondataavailable = e => chunks.push(e.data);
+      recorder.onstop = () => {
+        stream.getTracks().forEach(t => t.stop());
+        const base = (recorder.mimeType || type || 'audio/webm').split(';')[0];
+        audioBlob = new Blob(chunks, { type: base });
+        b.textContent = 'Record again'; rs.textContent = 'Voice note ready';
+      };
+      recorder.start(); b.textContent = 'Stop recording'; rs.textContent = 'Recording';
+    } catch (e) { rs.textContent = 'The microphone could not be opened.'; }
+  };
+  ib.querySelector('#sv').onclick = async () => {
+    const file = ib.querySelector('#ph').files[0];
+    const narration = ib.querySelector('#nr').value.trim();
+    if (!file && !audioBlob && !narration) return flash(ib, 'Add a photo, a voice note or some words first.', true);
+    ib.querySelector('#sv').disabled = true;
+    const stamp = Date.now();
+    let photo_path = '', audio_path = '';
+    try {
+      if (file) {
+        const jpg = await shrinkPhoto(file);
+        photo_path = `${pid}/${stamp}-photo.jpg`;
+        const { error } = await sb.storage.from('st-intake').upload(photo_path, jpg, { contentType: 'image/jpeg' });
+        if (error) throw error;
+      }
+      if (audioBlob) {
+        const ext = audioBlob.type.split('/')[1] || 'webm';
+        audio_path = `${pid}/${stamp}-voice.${ext}`;
+        const { error } = await sb.storage.from('st-intake').upload(audio_path, audioBlob, { contentType: audioBlob.type });
+        if (error) throw error;
+      }
+      const { data: saved, error } = await sb.from('st_intake').insert({ person_id: pid, narration, photo_path, audio_path }).select().single();
+      if (error) throw error;
+      if (photo_path) {
+        const { error: fe } = await sb.functions.invoke(ST_VISION_FN, { body: { intake_id: saved.id } });
+        if (fe) { let off = false; try { const j = await fe.context.json(); off = j && j.error === 'off'; } catch (e) {} sessionStorage.setItem('st_note', off ? 'Saved. Photo reading is off, so only the photo and your words were kept.' : 'Saved. The photo could not be read this time.'); }
+      }
+      adminPerson(pid);
+    } catch (e) { ib.querySelector('#sv').disabled = false; flash(ib, e.message || 'Saving failed.', true); }
+  };
+  app.append(ib);
+  const stNote = sessionStorage.getItem('st_note');
+  if (stNote) { sessionStorage.removeItem('st_note'); flash(ib, stNote, true); }
+
+  const hb = el(`<div class="card"><h2>History</h2><div id="hl"></div></div>`);
+  const hl = hb.querySelector('#hl');
+  if (!(inRes.data || []).length) hl.append(el('<p class="muted">No entries yet.</p>'));
+  const paths = (inRes.data || []).flatMap(x => [x.photo_path, x.audio_path]).filter(Boolean);
+  const signed = {};
+  if (paths.length) {
+    const { data: su } = await sb.storage.from('st-intake').createSignedUrls(paths, 3600);
+    for (const x of (su || [])) if (x.signedUrl) signed[x.path] = x.signedUrl;
+  }
+  for (const x of (inRes.data || [])) {
+    const r = el(`<div class="card"><div class="muted">${esc(new Date(x.created_at).toLocaleString())}</div>
+      <div class="ph"></div><div class="au"></div>
+      ${x.narration ? `<div class="note">${esc(x.narration)}</div>` : ''}
+      <div class="ex"></div>
+      <div class="row">${x.photo_path ? '<button class="ghost an">Read photo again</button>' : ''}<button class="danger rm">Delete entry</button></div></div>`);
+    if (x.photo_path && signed[x.photo_path]) { const im = document.createElement('img'); im.src = signed[x.photo_path]; im.style.maxWidth = '100%'; im.style.borderRadius = '8px'; r.querySelector('.ph').append(im); }
+    if (x.audio_path && signed[x.audio_path]) { const au = document.createElement('audio'); au.controls = true; au.src = signed[x.audio_path]; au.style.width = '100%'; r.querySelector('.au').append(au); }
+    const ex = x.extracted || {};
+    if (Object.keys(ex).length) {
+      const v = ex.vehicle && typeof ex.vehicle === 'object' ? ex.vehicle : null;
+      const box = el(`<div class="card"><div class="muted">Read from the photo, check before you keep it</div>
+        ${ex.summary ? `<div class="note">${esc(ex.summary)}</div>` : ''}
+        ${v ? `<div>Vehicle: ${esc([v.year, v.color, v.make, v.model].filter(Boolean).join(' '))}${v.mods ? ', mods ' + esc(v.mods) : ''}${v.mileage ? ', mileage ' + esc(v.mileage) : ''}</div>` : ''}
+        ${Array.isArray(ex.details) && ex.details.length ? `<div class="muted note">${esc(ex.details.join('; '))}</div>` : ''}
+        ${v ? '<button class="ghost kv">Add this vehicle</button>' : ''}</div>`);
+      const kv = box.querySelector('.kv');
+      if (kv) kv.onclick = async () => {
+        const row = { person_id: pid };
+        for (const k of ['year', 'make', 'model', 'color', 'mods', 'mileage']) row[k] = String(v[k] || '').slice(0, 200);
+        const { error } = await sb.from('st_vehicles').insert(row);
+        if (error) return flash(box, error.message, true);
+        adminPerson(pid);
+      };
+      r.querySelector('.ex').append(box);
+    }
+    const an = r.querySelector('.an');
+    if (an) an.onclick = () => analyzePhoto(x, r, pid);
+    r.querySelector('.rm').onclick = async () => {
+      if (!confirm('Delete this entry and its files?')) return;
+      const files = [x.photo_path, x.audio_path].filter(Boolean);
+      if (files.length) await sb.storage.from('st-intake').remove(files);
+      await sb.from('st_intake').delete().eq('id', x.id);
+      adminPerson(pid);
+    };
+    hl.append(r);
+  }
+  app.append(hb);
+
+  const vb = el(`<div class="card"><h2>Vehicles</h2><div id="vl"></div>
+    <div class="row"><input id="vy" class="grow" placeholder="Year"><input id="vm" class="grow" placeholder="Make"><input id="vo" class="grow" placeholder="Model"></div>
+    <div class="row"><input id="vc" class="grow" placeholder="Color"><input id="vg" class="grow" placeholder="Mileage"></div>
+    <input id="vd" placeholder="Modifications">
+    <button id="va">Add vehicle</button></div>`);
+  const vl = vb.querySelector('#vl');
+  for (const v of (vRes.data || [])) {
+    const r = el(`<div class="item"><div class="grow">${esc([v.year, v.color, v.make, v.model].filter(Boolean).join(' '))}
+      <div class="muted">${esc([v.mileage ? 'Mileage ' + v.mileage : '', v.mods ? 'Mods ' + v.mods : ''].filter(Boolean).join(', '))}</div></div><button class="danger">Remove</button></div>`);
+    r.querySelector('button').onclick = async () => { await sb.from('st_vehicles').delete().eq('id', v.id); adminPerson(pid); };
+    vl.append(r);
+  }
+  vb.querySelector('#va').onclick = async () => {
+    const row = { person_id: pid, year: vb.querySelector('#vy').value.trim(), make: vb.querySelector('#vm').value.trim(), model: vb.querySelector('#vo').value.trim(), color: vb.querySelector('#vc').value.trim(), mileage: vb.querySelector('#vg').value.trim(), mods: vb.querySelector('#vd').value.trim() };
+    if (!row.make && !row.model) return flash(vb, 'Add at least a make or a model.', true);
+    const { error } = await sb.from('st_vehicles').insert(row);
+    if (error) return flash(vb, error.message, true);
+    adminPerson(pid);
+  };
+  app.append(vb);
+
   const [linksRes, allRes] = await Promise.all([
     sb.from('st_links').select('*').or(`person_a.eq.${pid},person_b.eq.${pid}`),
     sb.from('st_people').select('id, display_name').order('display_name')
@@ -453,6 +586,27 @@ async function adminPerson(pid) {
   const pv = el(`<div class="card"><h2>Their page, as they see it</h2><div class="preview"></div></div>`);
   personView(pv.querySelector('.preview'), data, { preview: true });
   app.append(pv);
+}
+
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
+    const max = 1600, sc = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.85));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function analyzePhoto(entry, card, pid) {
+  flash(card, 'Reading the photo.');
+  const { data, error } = await sb.functions.invoke(ST_VISION_FN, { body: { intake_id: entry.id } });
+  if (error) {
+    let msg = 'Photo reading failed.';
+    try { const j = await error.context.json(); if (j && j.error === 'off') msg = 'Photo reading is off. The photo and your words are saved.'; } catch (e) {}
+    return flash(card, msg, true);
+  }
+  adminPerson(pid);
 }
 
 async function adminShelf(body) {
@@ -551,23 +705,26 @@ async function adminSix(body) {
 }
 
 /* Map: a link graph of people, tools and connections, from data entered here only */
-let mapShowTools = true;
+let mapShowTools = true, mapShowCars = true;
 async function adminMap(body) {
-  const [people, t, a, l] = await Promise.all([
+  const [people, t, a, l, vv] = await Promise.all([
     fetchPeople(),
     sb.from('st_tools').select('id, name, kind'),
     sb.from('st_assignments').select('tool_id, person_id'),
-    sb.from('st_links').select('*')
+    sb.from('st_links').select('*'),
+    sb.from('st_vehicles').select('*')
   ]);
-  const tools = t.data || [], assigns = a.data || [], links = l.data || [];
+  const tools = t.data || [], assigns = a.data || [], links = l.data || [], vehicles = vv.data || [];
   const box = el(`<div class="card"><h2>Map</h2>
-    <p class="muted">Circles are people, squares are tools from the shelf. Lines show who has which tool and who knows who. Tap anything to see more.</p>
+    <p class="muted">Circles are people, squares are tools from the shelf, diamonds are vehicles. Lines show who has which tool and who knows who. Tap anything to see more.</p>
     <div class="row"><label><input type="checkbox" id="st" ${mapShowTools ? 'checked' : ''}>Show tools</label>
+    <label><input type="checkbox" id="sv" ${mapShowCars ? 'checked' : ''}>Show vehicles</label>
     <button class="ghost" id="zi">Zoom in</button><button class="ghost" id="zo">Zoom out</button><button class="ghost" id="zr">Fit</button></div>
     <div id="gwrap" style="border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;touch-action:none"></div>
     <div id="info"></div></div>`);
   body.append(box);
   box.querySelector('#st').onchange = (e) => { mapShowTools = e.target.checked; renderAdmin(); };
+  box.querySelector('#sv').onchange = (e) => { mapShowCars = e.target.checked; renderAdmin(); };
   if (!people.length) { box.querySelector('#gwrap').append(el('<p class="muted" style="padding:10px">Add people first.</p>')); return; }
 
   const nodes = [], byId = {};
@@ -576,6 +733,13 @@ async function adminMap(body) {
   if (mapShowTools) for (const x of tools) if (usedTools.has(x.id)) { const n = { id: 't' + x.id, type: 'tool', label: x.name, color: '#718096', data: x }; nodes.push(n); byId[n.id] = n; }
   const edges = [];
   if (mapShowTools) for (const x of assigns) if (byId[x.person_id] && byId['t' + x.tool_id]) edges.push({ a: byId[x.person_id], b: byId['t' + x.tool_id], kind: 'tool' });
+  if (mapShowCars) for (const v of vehicles) {
+    if (!byId[v.person_id]) continue;
+    const key = 'v' + (v.make + ' ' + v.model).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!byId[key]) { const n = { id: key, type: 'vehicle', label: [v.make, v.model].filter(Boolean).join(' '), color: '#3182ce', data: { owners: [] } }; nodes.push(n); byId[key] = n; }
+    byId[key].data.owners.push(v);
+    edges.push({ a: byId[v.person_id], b: byId[key], kind: 'vehicle', label: v.color });
+  }
   for (const L of links) if (byId[L.person_a] && byId[L.person_b]) edges.push({ a: byId[L.person_a], b: byId[L.person_b], kind: 'link', label: L.label });
 
   // simple force layout
@@ -608,8 +772,8 @@ async function adminMap(body) {
   setVB();
   const mk = (tag, attrs) => { const x = document.createElementNS(NS, tag); for (const k in attrs) x.setAttribute(k, attrs[k]); return x; };
   for (const e of edges) {
-    svg.append(mk('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: e.kind === 'link' ? '#b7791f' : '#cbd5e0', 'stroke-width': e.kind === 'link' ? 3 : 2 }));
-    if (e.kind === 'link' && e.label) { const tx = mk('text', { x: (e.a.x + e.b.x) / 2, y: (e.a.y + e.b.y) / 2 - 4, 'text-anchor': 'middle', 'font-size': 11, fill: '#975a16' }); tx.textContent = e.label; svg.append(tx); }
+    svg.append(mk('line', { x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y, stroke: e.kind === 'link' ? '#b7791f' : e.kind === 'vehicle' ? '#90cdf4' : '#cbd5e0', 'stroke-width': e.kind === 'link' ? 3 : 2 }));
+    if ((e.kind === 'link' || e.kind === 'vehicle') && e.label) { const tx = mk('text', { x: (e.a.x + e.b.x) / 2, y: (e.a.y + e.b.y) / 2 - 4, 'text-anchor': 'middle', 'font-size': 11, fill: '#975a16' }); tx.textContent = e.label; svg.append(tx); }
   }
   const info = box.querySelector('#info');
   for (const n of nodes) {
@@ -617,6 +781,8 @@ async function adminMap(body) {
     if (n.type === 'person') {
       const g6 = n.data.notes && n.data.notes.golden_six;
       g.append(mk('circle', { r: 20, fill: n.color, stroke: g6 ? '#d69e2e' : '#fff', 'stroke-width': g6 ? 5 : 2 }));
+    } else if (n.type === 'vehicle') {
+      g.append(mk('polygon', { points: '0,-16 16,0 0,16 -16,0', fill: '#ebf8ff', stroke: n.color, 'stroke-width': 2 }));
     } else {
       g.append(mk('rect', { x: -13, y: -13, width: 26, height: 26, rx: 4, fill: '#edf2f7', stroke: n.color, 'stroke-width': 2 }));
     }
@@ -638,9 +804,14 @@ async function adminMap(body) {
         ${no.important_dates ? `<div class="muted note">${esc(no.important_dates)}</div>` : ''}
         <div class="muted">${no.last_connected ? 'Last connected ' + esc(no.last_connected) : 'No connection logged yet'}</div>
         <div class="muted">Tools: ${esc(nb.filter(x => x.other.type === 'tool').map(x => x.other.label).join(', ') || 'none shown')}</div>
+        <div class="muted">Vehicles: ${esc(nb.filter(x => x.other.type === 'vehicle').map(x => (x.e.label ? x.e.label + ' ' : '') + x.other.label).join(', ') || 'none shown')}</div>
         <div class="muted">Knows: ${esc(nb.filter(x => x.other.type === 'person').map(x => x.other.label + (x.e.label ? ' (' + x.e.label + ')' : '')).join(', ') || 'no one linked')}</div>
         <button>Open ${esc(n.label)}</button></div>`);
       c.querySelector('button').onclick = () => adminPerson(n.id);
+      info.append(c);
+    } else if (n.type === 'vehicle') {
+      const c = el(`<div class="card"><h3>${esc(n.label)}</h3>
+        ${n.data.owners.map(v => `<div class="muted">${esc((byId[v.person_id] || {}).label || '')}: ${esc([v.year, v.color].filter(Boolean).join(' '))}${v.mileage ? ', mileage ' + esc(v.mileage) : ''}${v.mods ? ', mods ' + esc(v.mods) : ''}</div>`).join('')}</div>`);
       info.append(c);
     } else {
       const c = el(`<div class="card"><h3>${esc(n.label)}</h3><div class="muted">${n.data.kind === 'note' ? 'Text note' : 'Web app'} on the shelf</div>
