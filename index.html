@@ -645,13 +645,24 @@ async function adminPerson(pid) {
   const qb = el(`<div class="card"><h2>Card</h2>
     <p class="muted">${p.user_id ? 'This card has been used, so it now just opens their sign in page.' : 'Hand them this card. Scanning it opens their page setup.'}</p>
     <div class="qrcard"><div id="qr"></div><div>${esc(p.display_name)}</div><div class="muted">Scan to open your page</div><div class="muted">Code ${esc(p.invite_code)}</div></div>
-    <div class="row"><button id="pr">Print card</button><button id="cp" class="ghost">Copy link</button>${p.user_id ? '' : '<button id="nw" class="ghost">New code</button>'}</div></div>`);
+    <div class="row"><button id="pr">Print card</button><button id="cp" class="ghost">Copy link</button><button id="va" class="ghost">View as ${esc(p.display_name)}</button>${p.user_id ? '' : '<button id="nw" class="ghost">New code</button>'}</div></div>`);
   try {
     const qr = qrcode(0, 'M'); qr.addData(link); qr.make();
     qb.querySelector('#qr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
   } catch (e) { qb.querySelector('#qr').textContent = 'QR code could not be drawn.'; }
   qb.querySelector('#pr').onclick = () => window.print();
   qb.querySelector('#cp').onclick = async () => { try { await navigator.clipboard.writeText(link); flash(qb, 'Link copied.'); } catch (e) { flash(qb, link); } };
+  // ORANGE PHONE EDIT: view this person's page the way they see it, read only
+  qb.querySelector('#va').onclick = () => {
+    app.innerHTML = '';
+    const bar = el(`<div class="card"><div class="row"><span class="muted">Viewing as ${esc(p.display_name)}. Nothing you do here is sent.</span><button id="bk">Back to owner view</button></div></div>`);
+    bar.querySelector('#bk').onclick = () => adminPerson(pid);
+    app.append(bar);
+    const box = el('<div></div>');
+    app.append(box);
+    personView(box, data, { preview: true });
+    window.scrollTo(0, 0);
+  };
   const nw = qb.querySelector('#nw');
   if (nw) nw.onclick = async () => {
     const code = Array.from(crypto.getRandomValues(new Uint8Array(9)), b => b.toString(16).padStart(2, '0')).join('');
@@ -1069,13 +1080,15 @@ async function start() {
   if (!session) return renderLogin();
   let note = '';
   const inv = localStorage.getItem('st_invite');
+  const { data: isAdmin } = await sb.rpc('st_is_admin');
+  // ORANGE PHONE EDIT: the owner opening a card link never uses it up
+  if (isAdmin) { localStorage.removeItem('st_invite'); return renderAdmin(); }
   if (inv) {
     localStorage.removeItem('st_invite');
     const r = await claim(inv);
+    if (r === 'admin') return renderAdmin();
     if (r === 'bad') note = 'The code on that card did not work.';
   }
-  const { data: isAdmin } = await sb.rpc('st_is_admin');
-  if (isAdmin) return renderAdmin();
   const { data: pid } = await sb.rpc('st_my_person_id');
   if (pid) return renderPerson(pid);
   renderCode(note);
